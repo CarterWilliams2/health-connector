@@ -1,0 +1,9 @@
+services:
+  health-connector:
+    build: .
+    restart: unless-stopped
+    env_file: .env            # holds INGEST_TOKEN; never committed
+    volumes:
+      - ./data:/data          # the database is stored in ./data on the host
+    ports:
+      - "127.0.0.1:8000:8000" # local only; expose it through a tunnel when ready

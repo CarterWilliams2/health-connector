@@ -3,7 +3,7 @@
 POST /ingest   saves workouts, daily steps and resting heart rate (needs the token)
 GET  /healthz  says the server is up (no token, no data)
 
-Run it with:  uvicorn app.main:create_app --factory
+Run it with:  uvicorn health_connector.server:create_app --factory
 """
 
 import os
@@ -15,7 +15,7 @@ from typing import Annotated, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from app import db
+from health_connector import db
 
 # ---------------------------------------------------------------------------
 # What a post looks like. Anything that doesn't match is rejected with a

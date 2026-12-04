@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import create_app, normalize_type
+from health_connector.server import create_app, normalize_type
 
 TOKEN = "test-token-0123456789abcdef"
 EXAMPLE = json.loads((Path(__file__).parent.parent / "examples" / "one-workout.json").read_text())

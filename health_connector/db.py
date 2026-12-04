@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS workouts (
     max_hr        REAL,
     distance_km   REAL,               -- runs, walks, rides; empty for lifts
     indoor        INTEGER,            -- 1 indoor, 0 outdoor, empty if unknown
-    source        TEXT,               -- e.g. "Carter's Apple Watch"
+    source        TEXT,               -- e.g. "Apple Watch"
     updated_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     UNIQUE (type, start_utc)
 );

@@ -1,90 +1,154 @@
-# health-connector
+# Health Connector
 
-A personal Apple Health connector. Your iPhone sends health data to this small
-server, the server keeps it in SQLite, and (soon) Claude reads it through MCP tools.
+A small, self-hosted server that stores your Apple Health data and makes it
+available to AI assistants through the [Model Context Protocol](https://modelcontextprotocol.io) (MCP).
 
-**Where it stands:** Step 2, first move. The server can take data in and save it.
-Nothing sends it data automatically yet; you test it by hand from Terminal.
+Apple Health has no web API, so your data normally stays locked on your phone.
+Health Connector gives it a home you control: your iPhone sends it a daily summary,
+the server keeps it in a single SQLite file, and an assistant like Claude can
+ask questions about it, such as "how many runs did I do this week?"
 
-## What it keeps
+> **Status:** early. Data ingestion and storage work today. History import,
+> the iPhone sync and the MCP tools are next (see [Roadmap](#roadmap)).
 
-| Table | One row per | Key (repeats update this row instead of adding one) |
-|---|---|---|
-| `workouts` | workout: type, start/end (UTC), time zone, duration, active calories, avg/max HR, distance (km), indoor, source | type + start time |
-| `daily_steps` | day: total steps | date |
-| `resting_hr` | day: resting heart rate | date |
+## How it works
 
-Times are stored in UTC. Workout types are tidied so the export's
-`HKWorkoutActivityTypeTraditionalStrengthTraining` and a Shortcut's
-`Traditional Strength Training` both become `traditional_strength_training`,
-which means the same workout from either source is saved once.
+```mermaid
+flowchart LR
+    phone["iPhone<br/>(Shortcut, nightly)"] -- "POST /ingest<br/>+ secret token" --> server
+    export["Apple Health<br/>export.xml"] -. "one-time import" .-> server
+    subgraph host["Your computer (Docker)"]
+        server["Health Connector"] --> db[("SQLite")]
+    end
+    assistant["AI assistant"] -- "MCP tools<br/>(planned)" --> server
+```
 
-## Run it on your Mac
+- **Ingest:** one endpoint accepts workouts, daily step totals and resting heart rate.
+  Only requests carrying your secret token can write.
+- **Store:** each record has a natural key, so sending the same data twice updates
+  the existing row instead of creating a duplicate.
+- **Serve (planned):** read-only MCP tools let an assistant query the data.
 
-You need Docker Desktop or OrbStack running.
+## Quick start
+
+Requires [Docker](https://docs.docker.com/get-docker/) (Docker Desktop or OrbStack on macOS).
 
 ```bash
-git clone https://github.com/CarterWilliams2/health-connector.git ~/health-connector
-cd ~/health-connector
+git clone https://github.com/CarterWilliams2/health-connector.git
+cd health-connector
 
-# 1. Make your secret token (once). The .env file stays out of git.
+# Create a secret token. .env is gitignored.
 echo "INGEST_TOKEN=$(openssl rand -hex 32)" > .env
 
-# 2. Start the server. The database appears at ~/health-connector/data/health.db
+# Start the server. The database is created at ./data/health.db
 docker compose up -d --build
 
-# 3. Check it's up
 curl localhost:8000/healthz
 # {"status":"ok"}
 ```
 
-## Try it: send one made-up workout, twice
+Send the sample data:
 
 ```bash
-cd ~/health-connector
 source .env
-
 curl -X POST localhost:8000/ingest \
   -H "Authorization: Bearer $INGEST_TOKEN" \
   -H "Content-Type: application/json" \
   -d @examples/one-workout.json
 ```
 
-The first time you'll see `"added": 1` for each table. Run the exact same
-command again and you'll see `"added": 0, "updated": 1`: no duplicates.
+The first request reports `"added": 1` for each table. Send it again and it
+reports `"updated": 1` instead, with no duplicate rows.
 
-Leave out the `Authorization` line and you get `401`, because only someone with
-the token can write.
+Stop the server with `docker compose down`. Your data stays in `./data`.
 
-To look inside the database:
+## API
 
-```bash
-sqlite3 data/health.db "SELECT type, start_utc, duration_min, avg_hr FROM workouts;"
+### `POST /ingest`
+
+Requires `Authorization: Bearer <INGEST_TOKEN>`. The body may contain any of the
+three lists:
+
+```json
+{
+  "workouts": [{
+    "type": "Traditional Strength Training",
+    "start": "2026-11-30T17:05:00-06:00",
+    "end": "2026-11-30T17:50:12-06:00",
+    "time_zone": "America/Chicago",
+    "active_cal": 241,
+    "avg_hr": 103,
+    "max_hr": 136,
+    "indoor": true,
+    "source": "Apple Watch"
+  }],
+  "daily_steps": [{ "date": "2026-11-30", "steps": 8421 }],
+  "resting_hr":  [{ "date": "2026-11-30", "bpm": 58 }]
+}
 ```
 
-To stop the server: `docker compose down` (your data stays in `data/`).
+| Workout field | Required | Notes |
+|---|---|---|
+| `type` | yes | Any spelling. `HKWorkoutActivityTypeRunning` and `Running` both become `running`. |
+| `start`, `end` | yes | ISO 8601 with a UTC offset. Stored in UTC. |
+| `duration_min` | no | Calculated from `start` and `end` when omitted. |
+| `time_zone` | no | IANA name, e.g. `America/Chicago`. |
+| `active_cal`, `avg_hr`, `max_hr`, `distance_km`, `indoor`, `source` | no | |
 
-## What a post looks like
+Response:
 
-`POST /ingest` with any of the three lists (all optional). See
-[`examples/one-workout.json`](examples/one-workout.json).
+```json
+{
+  "workouts":    { "added": 1, "updated": 0 },
+  "daily_steps": { "added": 1, "updated": 0 },
+  "resting_hr":  { "added": 1, "updated": 0 }
+}
+```
 
-- Workout `start` and `end` must include an offset, like `2026-11-30T17:05:00-06:00`.
-  `duration_min` is worked out from them if you leave it out.
-- Anything malformed (a typo'd field, negative steps, a workout ending before it
-  starts) is rejected with a message saying what's wrong, and nothing from that
-  post is saved.
+Each request is saved as a whole or not at all. Invalid data (unknown fields,
+negative values, a workout that ends before it starts) returns `422` with
+details, and a missing or wrong token returns `401`.
 
-## Run the tests (optional)
+### `GET /healthz`
+
+Returns `{"status": "ok"}`. No token needed, and it exposes no data.
+
+## Data model
+
+| Table | Unique key | Columns | On repeat |
+|---|---|---|---|
+| `workouts` | type + start time | type, start/end (UTC), time zone, duration, active calories, avg/max heart rate, distance (km), indoor, source | Updates the row; a missing value never erases a saved one |
+| `daily_steps` | date | steps | Newest total wins |
+| `resting_hr` | date | bpm | Newest value wins |
+
+## Security
+
+- Writes require a bearer token of at least 16 characters; the server will not start without one.
+- Docker publishes the port on `127.0.0.1` only. Expose it to your phone through
+  an HTTPS tunnel (Cloudflare Tunnel or Tailscale Funnel), never by opening a router port.
+- `.env` and `data/` are gitignored so the token and your health data never reach git.
+
+## Development
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -e ".[dev]"
 pytest
 ```
 
-## Next
+```
+health_connector/
+  server.py     web app, request validation, token check
+  db.py         SQLite schema and upserts
+tests/          endpoint and deduplication tests
+examples/       sample request body
+```
 
-1. History import: read the full Apple Health export once and send it here.
-2. Connect the phone: a nightly Shortcut posts through a tunnel.
-3. First MCP tool: `workouts_this_week`.
+## Roadmap
+
+- [x] Ingest endpoint and SQLite storage
+- [ ] One-time import of a full Apple Health export
+- [ ] Nightly sync from an iOS Shortcut
+- [ ] Remote access through an HTTPS tunnel
+- [ ] MCP tools, starting with "workouts this week"
+- [ ] Strength-training log, insights and a dashboard

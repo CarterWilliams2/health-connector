@@ -1,0 +1,9 @@
+services:
+  health-connector:
+    build: .
+    restart: unless-stopped
+    env_file: .env            # holds INGEST_TOKEN; never committed
+    volumes:
+      - ./data:/data          # health.db lands in ./data on your Mac
+    ports:
+      - "127.0.0.1:8000:8000" # reachable only from your Mac until the tunnel step

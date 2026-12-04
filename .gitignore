@@ -1,0 +1,8 @@
+# Your health database and secret token never go in git.
+data/
+.env
+
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

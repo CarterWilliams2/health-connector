@@ -8,8 +8,8 @@ Health Connector gives it a home you control: your iPhone sends it a daily summa
 the server keeps it in a single SQLite file, and an assistant like Claude can
 ask questions about it, such as "how many runs did I do this week?"
 
-> **Status:** early. Data ingestion and storage work today. History import,
-> the iPhone sync and the MCP tools are next (see [Roadmap](#roadmap)).
+> **Status:** early. Data ingestion, storage and a one-time history import work
+> today. The iPhone sync and the MCP tools are next (see [Roadmap](#roadmap)).
 
 ## How it works
 
@@ -61,6 +61,48 @@ The first request reports `"added": 1` for each table. Send it again and it
 reports `"updated": 1` instead, with no duplicate rows.
 
 Stop the server with `docker compose down`. Your data stays in `./data`.
+
+## Import your history
+
+To load everything already in Apple Health, export it once from the Health app
+(your profile picture, then **Export All Health Data**), unzip it, and run the
+importer against `export.xml`. It reads the file as a stream, so a
+multi-gigabyte export needs only a few hundred MB of memory, and it sends the
+data through `POST /ingest` like any other client. Repeats are ignored, so it
+is safe to run more than once.
+
+With the server running (`docker compose up -d --build`), from the project folder:
+
+```bash
+EXPORT=~/Downloads/apple_health_export   # the unzipped folder
+
+# 1. Read the export and print a summary. Nothing is sent.
+docker compose run --rm -v "$EXPORT":/export:ro health-connector \
+  python -m health_connector.import_export /export/export.xml --dry-run
+
+# 2. Send it to the server.
+docker compose run --rm -v "$EXPORT":/export:ro health-connector \
+  python -m health_connector.import_export /export/export.xml --url http://health-connector:8000
+```
+
+The dry run lists workouts by type, the date range and average of daily steps,
+and the last seven days of steps, so you can compare them with the Health app
+before sending anything. Without Docker, run
+`python -m health_connector.import_export path/to/export.xml` from the project
+folder; it reads the token from `.env`.
+
+What the importer keeps:
+
+- **Workouts:** type, start and end, duration, time zone, indoor or outdoor,
+  active calories, average and max heart rate, and distance (converted to km).
+- **Daily steps:** iPhone and Apple Watch both count the same steps, so adding
+  them double counts. Each sample is spread over the minutes it covers, and for
+  every minute only one source is used: Apple Watch first, then iPhone, then
+  any other app.
+- **Resting heart rate:** one value per day, the average if a day has several.
+
+Source names in the export include the owner's name, so only the device kind
+(`Apple Watch` or `iPhone`) is stored.
 
 ## API
 
@@ -138,16 +180,17 @@ pytest
 
 ```
 health_connector/
-  server.py     web app, request validation, token check
-  db.py         SQLite schema and upserts
-tests/          endpoint and deduplication tests
+  server.py         web app, request validation, token check
+  db.py             SQLite schema and upserts
+  import_export.py  one-time import of an Apple Health export
+tests/          endpoint, deduplication and import tests
 examples/       sample request body
 ```
 
 ## Roadmap
 
 - [x] Ingest endpoint and SQLite storage
-- [ ] One-time import of a full Apple Health export
+- [x] One-time import of a full Apple Health export
 - [ ] Nightly sync from an iOS Shortcut
 - [ ] Remote access through an HTTPS tunnel
 - [ ] MCP tools, starting with "workouts this week"
